@@ -8,12 +8,19 @@
 //! ```text
 //!   AUTH EXTERNAL <uid, in ASCII, hex-encoded>
 //!   OK <server guid>
+//!   NEGOTIATE_UNIX_FD
+//!   AGREE_UNIX_FD
 //!   BEGIN
 //! ```
 //!
 //! `EXTERNAL` means "the kernel already told you who I am", which is true of a
 //! Unix socket. `ANONYMOUS` is tried as a fallback for buses configured to
 //! allow it, which is how some test harnesses are set up.
+//!
+//! `NEGOTIATE_UNIX_FD` is required before any reply may carry a descriptor
+//! (`AcquireWrite`, `AcquireNotify`). dbus-broker disconnects a peer that is
+//! sent one without having negotiated: "Peer … is being disconnected as it
+//! does not support receiving file descriptors it requested."
 //!
 //! # Dispatch
 //!
@@ -282,6 +289,14 @@ impl Connection {
             w.flush()?;
             let line = read_line(&mut r)?;
             if line.starts_with("OK") {
+                w.write_all(b"NEGOTIATE_UNIX_FD\r\n")?;
+                w.flush()?;
+                // ERROR means the bus cannot pass descriptors. Carry on
+                // without them; only the calls that return one will fail.
+                let reply = read_line(&mut r)?;
+                if !reply.starts_with("AGREE_UNIX_FD") && !reply.starts_with("ERROR") {
+                    return Err(Error::Auth(reply));
+                }
                 w.write_all(b"BEGIN\r\n")?;
                 w.flush()?;
                 return Ok(());
